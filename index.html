@@ -2204,6 +2204,7 @@ function pushToGAS(opts){
   _noDirty=true;try{saveAll();}finally{_noDirty=false;}
   var seq=_dirtySeq;
   var payload=buildSyncPayload(!!opts.force);
+  var sentProjects=JSON.parse(JSON.stringify(projects));
 
   if(!silent)showToast('☁️ 上傳中…');
   gasStatus('上傳中…');
@@ -2216,7 +2217,7 @@ function pushToGAS(opts){
       return;
     }
     if(res&&res.ok){
-      lsSet('syncedRev',Number(res.rev)||0);lsSet('syncedOnce',true);
+      lsSet('syncedRev',Number(res.rev)||0);lsSet('syncedOnce',true);saveProjBase(sentProjects);
       if(_dirtySeq===seq)lsSet('dirty',false);          // 上傳期間若又有修改，維持未同步
       lsSet('gas_last_push',Date.now());lsSet('last_sync',Date.now());lsSet('settings_fp',settingsFp());
       updateSyncBadge();
@@ -2476,6 +2477,7 @@ function applyCloudData(d){
     if(d.tombstones&&typeof d.tombstones==='object'){for(var tk in d.tombstones){var tv=Number(d.tombstones[tk])||0;if(tv>0)tombstones[tk]=tv;}}
     saveAll();                       // 含 nextId；_noDirty 為 true，不會標記未同步
   }finally{_noDirty=false;_applyingCloud=false;}
+  saveProjBase(d.projects);
   lsSet('dirty',false);lsSet('syncedRev',Number(d.rev)||0);lsSet('syncedOnce',true);lsSet('settings_fp',settingsFp());
   lsSet('last_sync',Date.now());clearSyncIssue();
   applyTheme(activeThemeIdx);updateSyncBadge();
@@ -2483,9 +2485,43 @@ function applyCloudData(d){
 
 // ── 設定指紋：判斷「這台裝置自上次同步後，有沒有改過設定」────────
 function djb2(str){var h=5381;for(var i=0;i<str.length;i++)h=((h<<5)+h+str.charCodeAt(i))|0;return String(h);}
-function settingsFp(){
-  var ps=(projects||[]).map(function(p){var o=Object.assign({},p);delete o.spent;return o;});
-  return djb2(JSON.stringify([cats,wallets,currencies,ps,fixedItems,quickItems,activeThemeIdx]));
+function settingsFp(){   // 專案不算在內：專案另外逐個合併（見 mergeProjects）
+  return djb2(JSON.stringify([cats,wallets,currencies,fixedItems,quickItems,activeThemeIdx]));
+}
+// ── 專案逐個合併 ──────────────────────────────────────────────
+// proj_base＝上次與雲端一致時的專案清單。拿它比對，才分得出「哪一邊新增／修改／刪除了哪個專案」。
+function projSig(p){return JSON.stringify([p.flag,p.name,p.start,p.end,p.currency,Number(p.budget)||0]);}
+function saveProjBase(list){if(Array.isArray(list))lsSet('proj_base',list);}
+function projMap(list){var m=Object.create(null);(list||[]).forEach(function(p){if(p&&!m[p.name])m[p.name]=p;});return m;}
+// 自動下載雲端時使用：剛升級（還沒有基準）的裝置，只存在本機的專案先保留並補傳，避免舊版造成的缺漏被蓋掉
+function applyCloudKeepingProjects(d){
+  var extra=[];
+  if(!lsGet('proj_base',null)&&Array.isArray(d.projects)){
+    var inCloud=projMap(d.projects);extra=projects.filter(function(p){return !inCloud[p.name];});
+  }
+  applyCloudData(d);
+  if(extra.length){projects=projects.concat(extra);saveAll();}   // 標記待上傳
+}
+// preferCloud：只在沒有基準可比（剛升級）且兩邊同名專案內容不同時使用
+function mergeProjects(local,cloud,base,preferCloud){
+  var L=projMap(local),C=projMap(cloud),B=Array.isArray(base)?projMap(base):null,out=Object.create(null);
+  Object.keys(Object.assign({},L,C)).forEach(function(k){
+    var l=L[k],c=C[k],b=B&&B[k];
+    if(l&&c){
+      if(b)out[k]=(projSig(l)===projSig(b))?c:l;          // 本機沒改 → 用雲端；本機改過 → 用本機
+      else out[k]=(!B&&preferCloud)?c:l;
+    }else{
+      var x=l||c;
+      if(b&&projSig(x)===projSig(b))return;               // 另一邊刪掉、這邊沒改 → 維持刪除
+      out[k]=x;                                           // 新增（或刪除後又被改過）→ 保留
+    }
+  });
+  // 排序：本機沒調過順序就跟雲端，否則沿用本機
+  var names=function(a){return JSON.stringify((a||[]).map(function(p){return p.name;}));};
+  var first=(B&&names(local)===names(base))?cloud:local,second=(first===cloud)?local:cloud;
+  var res=[],used=Object.create(null);
+  first.concat(second).forEach(function(p){if(p&&out[p.name]&&!used[p.name]){used[p.name]=1;res.push(out[p.name]);}});
+  return res;
 }
 function normCloudExp(ex){
   var o={id:Number(ex.id)||0,name:ex.name||ex.note||ex.sub||ex.cat||'記帳',
@@ -2556,11 +2592,11 @@ function mergeWithCloud(d){
       if(d.currencies){currencies=d.currencies;lsSet('rates_ts',0);}
       if(d.wallets)wallets=d.wallets;
       if(d.cats)cats=d.cats;
-      if(d.projects)projects=d.projects;
       if(d.fixed)fixedItems=d.fixed;
       if(d.quickItems)quickItems=d.quickItems;
       if(d.theme!==undefined)activeThemeIdx=d.theme;
     }
+    if(d.projects)projects=mergeProjects(projects,d.projects,lsGet('proj_base',null),!settingsLocalChanged);
     merchants=mergedMerchants;
     saveAll();
   }finally{_noDirty=false;_applyingCloud=false;}
@@ -2568,6 +2604,7 @@ function mergeWithCloud(d){
   lsSet('syncedRev',Number(d.rev)||0);   // 之後上傳以「雲端目前版本」為基準
   lsSet('dirty',true);                   // 合併結果還沒上傳
   lsSet('settings_fp',settingsFp());
+  saveProjBase(d.projects);
   applyTheme(activeThemeIdx);updateSyncBadge();
   var res={added:st.added,updated:st.updated,removed:st.removed,total:out.length,settingsKeptLocal:settingsLocalChanged};
   lsSet('last_merge',Object.assign({ts:Date.now()},res));
@@ -2634,14 +2671,14 @@ function importBackupFile(inp){
   r.readAsText(f,'utf-8');
 }
 function doImportBackup(d){
-  var prevRev=lsGet('syncedRev',0),prevOnce=lsGet('syncedOnce',false),prevSync=lsGet('last_sync',0),oldIds={};
+  var prevBase=lsGet('proj_base',null),prevRev=lsGet('syncedRev',0),prevOnce=lsGet('syncedOnce',false),prevSync=lsGet('last_sync',0),oldIds={};
   expenses.forEach(function(e){oldIds[String(e.id)]=true;});
   applyCloudData(d);                                    // 沿用同一套資料檢查與正規化
   var now=Date.now();
   expenses.forEach(function(e){e.updatedAt=now;delete oldIds[String(e.id)];});   // 匯入＝使用者的明確選擇，在其他裝置合併時要贏
   for(var k in oldIds){tombstones[k]=now;}               // 備份裡沒有的舊資料視為已刪除
   _noDirty=true;_applyingCloud=true;try{saveAll();}finally{_noDirty=false;_applyingCloud=false;}
-  lsSet('syncedRev',prevRev);lsSet('syncedOnce',prevOnce);lsSet('dirty',true);lsSet('settings_fp','');lsSet('last_sync',prevSync);
+  lsSet('proj_base',prevBase);lsSet('syncedRev',prevRev);lsSet('syncedOnce',prevOnce);lsSet('dirty',true);lsSet('settings_fp','');lsSet('last_sync',prevSync);
   updateSyncBadge();renderAllAfterSync();
   showToast('✅ 已匯入備份（'+expenses.length+' 筆），尚未上傳雲端');
   if(lsGet('gas_url',''))debouncedPush();
@@ -2661,6 +2698,13 @@ function renderAllAfterSync(){
   renderHome();renderSettings();renderFixed();renderWallets();renderCatSettings();renderCurSettings();
   if(document.getElementById('pg-reports').classList.contains('on')){initRptPickers();renderReports();}
   if(document.getElementById('pg-search').classList.contains('on')){renderSearch();}
+  if(document.getElementById('pg-projects').classList.contains('on')){renderProjects();}
+  var ps=document.getElementById('f-proj');
+  if(ps){   // 更新記帳頁的專案選單，保留目前選取
+    var v=ps.value;fillProjSel('f-proj');
+    if(v&&!Array.prototype.some.call(ps.options,function(o){return o.value===v;}))ps.add(new Option(v,v));
+    ps.value=v;
+  }
 }
 
 function pullFromGAS(opts){
@@ -3560,7 +3604,9 @@ function refreshRates(force){
   if(!currencies.some(function(c){return c.code!=='TWD';}))return Promise.resolve(false);
   rateBusy=true;
   return fetch('https://api.exchangerate-api.com/v4/latest/TWD').then(function(r){return r.json();}).then(function(d){
+    var untouched=lsGet('settings_fp','')===settingsFp();
     if(!applyRates(d))return false;
+    if(untouched)lsSet('settings_fp',settingsFp());   // 自動更新匯率不算使用者改過設定
     lsSet('currencies',currencies);lsSet('rates_ts',Date.now());   // 只存本機，不觸發雲端上傳
     try{renderCurSettings();}catch(_e){}
     calcFX();return true;
@@ -4093,11 +4139,12 @@ function renderProjects(){
   el.querySelectorAll('[data-padd]').forEach(function(btn){btn.addEventListener('click',function(e){e.stopPropagation();openProjAdd(parseInt(btn.dataset.padd));});});
   el.querySelectorAll('[data-pedit]').forEach(function(btn){btn.addEventListener('click',function(e){e.stopPropagation();openProjModal(parseInt(btn.dataset.pedit));});});
   el.querySelectorAll('[data-pbill]').forEach(function(btn){btn.addEventListener('click',function(e){e.stopPropagation();openProjBillModal(parseInt(btn.dataset.pbill));});});
-  el.querySelectorAll('[data-pdel]').forEach(function(btn){btn.addEventListener('click',function(e){e.stopPropagation();var i2=parseInt(btn.dataset.pdel);showConfirm('🗑️','確定刪除專案？','「'+projects[i2].name+'」將移除，無法復原。',function(){projects.splice(i2,1);saveAll();renderProjects();showToast('🗑️ 已刪除');});});});
+  el.querySelectorAll('[data-pdel]').forEach(function(btn){btn.addEventListener('click',function(e){e.stopPropagation();var name=projects[parseInt(btn.dataset.pdel)].name;showConfirm('🗑️','確定刪除專案？','「'+name+'」將移除，無法復原。',function(){var i2=projects.findIndex(function(x){return x.name===name;});if(i2<0){renderProjects();return;}projects.splice(i2,1);saveAll();renderProjects();showToast('🗑️ 已刪除');});});});
 }
 document.getElementById('btn-new-proj').addEventListener('click',function(){openProjModal();});
-function openProjModal(idx){var isEdit=idx!==undefined;document.getElementById('proj-mt').textContent=isEdit?'編輯旅遊專案':'新增旅遊專案';document.getElementById('pj-idx').value=isEdit?idx:'';fillSel('pj-cur',currencies);if(isEdit){var p=projects[idx];document.getElementById('pj-ico').value=p.flag;document.getElementById('pj-name').value=p.name;document.getElementById('pj-st').value=p.start;document.getElementById('pj-en').value=p.end;document.getElementById('pj-cur').value=p.currency;document.getElementById('pj-bud').value=p.budget;}else{['pj-ico','pj-name','pj-st','pj-en','pj-bud'].forEach(function(id){document.getElementById(id).value='';});}openOv('ov-proj');}
-document.getElementById('pj-save').addEventListener('click',function(){var ico=document.getElementById('pj-ico').value||'🗺️',name=document.getElementById('pj-name').value.trim(),st=document.getElementById('pj-st').value,en=document.getElementById('pj-en').value,cur=document.getElementById('pj-cur').value,bud=parseInt(document.getElementById('pj-bud').value)||0;if(!name){showToast('⚠️ 請填寫名稱');return;}if(!st||!en){showToast('⚠️ 請設定起迄日期');return;}if(st>en){showToast('⚠️ 結束日不可早於起始日');return;}if(bud<0){showToast('⚠️ 預算不能是負數');return;}var _pi=document.getElementById('pj-idx').value;for(var pn=0;pn<projects.length;pn++){if(String(pn)!==_pi&&projects[pn].name===name){showToast('⚠️ 已有同名專案「'+name+'」');return;}}var obj={flag:ico,name:name,start:st,end:en,currency:cur,budget:bud,spent:0};var idx=document.getElementById('pj-idx').value;if(idx!==''){var ii=parseInt(idx);var oldP=projects[ii],newFull=obj.flag+' '+obj.name,moved=0;expenses.forEach(function(x){if(projMatch(x.proj,oldP)&&x.proj!==newFull){x.proj=newFull;moved++;}});projects[ii]=Object.assign({spent:projects[ii].spent},obj);if(moved)showToast('✅ 專案已更新，同步 '+moved+' 筆記帳');}else projects.push(obj);saveAll();closeOv('ov-proj');renderProjects();fillProjSel('f-proj');showToast(idx!==''?'💾 已更新':'✅ 已建立');});
+var _pjEditName='';
+function openProjModal(idx){var isEdit=idx!==undefined;_pjEditName=isEdit?projects[idx].name:'';document.getElementById('proj-mt').textContent=isEdit?'編輯旅遊專案':'新增旅遊專案';document.getElementById('pj-idx').value=isEdit?idx:'';fillSel('pj-cur',currencies);if(isEdit){var p=projects[idx];document.getElementById('pj-ico').value=p.flag;document.getElementById('pj-name').value=p.name;document.getElementById('pj-st').value=p.start;document.getElementById('pj-en').value=p.end;document.getElementById('pj-cur').value=p.currency;document.getElementById('pj-bud').value=p.budget;}else{['pj-ico','pj-name','pj-st','pj-en','pj-bud'].forEach(function(id){document.getElementById(id).value='';});}openOv('ov-proj');}
+document.getElementById('pj-save').addEventListener('click',function(){var ico=document.getElementById('pj-ico').value||'🗺️',name=document.getElementById('pj-name').value.trim(),st=document.getElementById('pj-st').value,en=document.getElementById('pj-en').value,cur=document.getElementById('pj-cur').value,bud=parseInt(document.getElementById('pj-bud').value)||0;if(!name){showToast('⚠️ 請填寫名稱');return;}if(!st||!en){showToast('⚠️ 請設定起迄日期');return;}if(st>en){showToast('⚠️ 結束日不可早於起始日');return;}if(bud<0){showToast('⚠️ 預算不能是負數');return;}var _pi=document.getElementById('pj-idx').value;if(_pi!==''){var _at=projects.findIndex(function(x){return x.name===_pjEditName;});_pi=_at<0?'':String(_at);document.getElementById('pj-idx').value=_pi;}for(var pn=0;pn<projects.length;pn++){if(String(pn)!==_pi&&projects[pn].name===name){showToast('⚠️ 已有同名專案「'+name+'」');return;}}var obj={flag:ico,name:name,start:st,end:en,currency:cur,budget:bud,spent:0};var idx=document.getElementById('pj-idx').value;if(idx!==''){var ii=parseInt(idx);var oldP=projects[ii],newFull=obj.flag+' '+obj.name,moved=0;expenses.forEach(function(x){if(projMatch(x.proj,oldP)&&x.proj!==newFull){x.proj=newFull;moved++;}});projects[ii]=Object.assign({spent:projects[ii].spent},obj);if(moved)showToast('✅ 專案已更新，同步 '+moved+' 筆記帳');}else projects.push(obj);saveAll();closeOv('ov-proj');renderProjects();fillProjSel('f-proj');showToast(idx!==''?'💾 已更新':'✅ 已建立');});
 document.getElementById('pj-cancel').addEventListener('click',function(){closeOv('ov-proj');});
 
 // ── REPORTS ──────────────────────────────────────────────────
@@ -5303,9 +5350,9 @@ function autoFixedAfterSync(){
         });
         return;
       }
-      if(cloudRev===syncedRev){lsSet('last_sync',Date.now());clearSyncIssue();updateSyncBadge();autoFixedAfterSync();return;}   // 雲端沒有新版本
+      if(cloudRev===syncedRev){if(!dirty&&!lsGet('proj_base',null)){cleanCloudSettings(d);saveProjBase(d.projects);}lsSet('last_sync',Date.now());clearSyncIssue();updateSyncBadge();autoFixedAfterSync();return;}   // 雲端沒有新版本
       if(!dirty){
-        applyCloudData(d);renderAllAfterSync();
+        applyCloudKeepingProjects(d);renderAllAfterSync();
         showToast('🔄 已從雲端同步最新資料');
         autoFixedAfterSync();
       }else{
@@ -5327,6 +5374,29 @@ renderReports();
 renderCalendar();
 renderSettings();
 renderSearch();
+
+// ── 回到 App 時檢查雲端有沒有新版本（手機上的 App 常駐背景，不會重新載入）──
+var _resumeBusy=false,_resumeLast=0;
+function checkCloudOnResume(){
+  if(document.visibilityState!=='visible')return;
+  var url=lsGet('gas_url','')||'',key=lsGet('gas_key','')||'';
+  if(!url||!key||!lsGet('syncedOnce',false)||navigator.onLine===false)return;
+  if(_resumeBusy||_pushing||Date.now()-_resumeLast<15000||document.querySelector('.ov.open'))return;
+  _resumeBusy=true;_resumeLast=Date.now();GAS_URL=url;
+  gasPost({op:'meta',key:key},15000,function(e1,m){
+    if(e1||!m||m.ok===false){_resumeBusy=false;return;}
+    if(lsGet('dirty',false)){_resumeBusy=false;pushToGAS({silent:true});return;}   // 有衝突時會自動合併
+    if((Number(m.rev)||0)===(Number(lsGet('syncedRev',0))||0)){_resumeBusy=false;return;}
+    gasRequest({action:'load'},function(e2,d){
+      _resumeBusy=false;
+      if(e2||!d||d.ok===false||!d.expenses)return;
+      // 下載期間若又改了資料、正在編輯，或雲端是空的 → 這次不套用
+      if(_pushing||lsGet('dirty',false)||document.querySelector('.ov.open')||(!d.expenses.length&&expenses.length))return;
+      applyCloudKeepingProjects(d);renderAllAfterSync();showToast('🔄 已從雲端同步最新資料');
+    });
+  });
+}
+document.addEventListener('visibilitychange',checkCloudOnResume);
 
 // 自動儲存提醒（每5分鐘）
 // 每 5 分鐘：若有未上傳的修改就嘗試自動上傳（資料本身已即時存入 localStorage）
