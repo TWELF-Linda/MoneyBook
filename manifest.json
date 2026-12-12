@@ -1,0 +1,74 @@
+{
+  "background_color": "#fdf6ee",
+  "description": "🌸 小帳本 MoneyBook：支出、收入、轉帳、預算與報表的個人記帳 App",
+  "dir": "ltr",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icons/icon-maskable-512.png",
+      "type": "image/png"
+    }
+  ],
+  "lang": "zh-TW",
+  "name": "小帳本 MoneyBook",
+  "orientation": "portrait",
+  "scope": ".",
+  "short_name": "小帳本",
+  "start_url": ".",
+  "theme_color": "#b85e28",
+  "shortcuts": [
+    {
+      "name": "記一筆",
+      "short_name": "記一筆",
+      "description": "開啟記帳表單",
+      "url": "./?action=add",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "看報表",
+      "short_name": "看報表",
+      "description": "開啟統計報表",
+      "url": "./?action=report",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "信用卡提醒",
+      "short_name": "信用卡提醒",
+      "description": "查看信用卡繳款提醒",
+      "url": "./?action=card",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}
